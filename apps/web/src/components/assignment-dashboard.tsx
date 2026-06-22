@@ -1,13 +1,22 @@
 "use client";
 
-import type { Assignment, DayOfWeek, SolveResponse } from "@aulas/shared";
+import type {
+  Assignment,
+  DayOfWeek,
+  Group,
+  Room,
+  SolvePayload,
+  SolveResponse,
+} from "@aulas/shared";
 import {
   AlertTriangle,
   BookOpen,
   Building2,
   CheckCircle2,
+  Database,
   Download,
   FileJson,
+  FlaskConical,
   Loader2,
   Play,
   Settings2,
@@ -34,10 +43,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { demoPayload } from "@/lib/demo-data";
 import { cn } from "@/lib/utils";
 
 type Mode = "basic" | "config" | "technical";
+type DataSource = "database" | "mock";
+
+type RunMeta = {
+  persisted: boolean;
+  runId?: string;
+};
 
 const modeLabels: Record<Mode, string> = {
   basic: "Basico",
@@ -55,19 +69,26 @@ const dayLabels: Record<DayOfWeek, string> = {
   sunday: "Domingo",
 };
 
-export function AssignmentDashboard() {
+export function AssignmentDashboard({
+  payload,
+  dataSource,
+}: {
+  payload: SolvePayload;
+  dataSource: DataSource;
+}) {
   const [mode, setMode] = useState<Mode>("basic");
   const [result, setResult] = useState<SolveResponse | null>(null);
+  const [runMeta, setRunMeta] = useState<RunMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
 
   const groupById = useMemo(
-    () => new Map(demoPayload.groups.map((group) => [group.id, group])),
-    [],
+    () => new Map(payload.groups.map((group) => [group.id, group])),
+    [payload],
   );
   const roomById = useMemo(
-    () => new Map(demoPayload.rooms.map((room) => [room.id, room])),
-    [],
+    () => new Map(payload.rooms.map((room) => [room.id, room])),
+    [payload],
   );
 
   async function runAssignment() {
@@ -75,12 +96,13 @@ export function AssignmentDashboard() {
     setError(null);
 
     try {
-      const response = await fetch("/api/assignments/run", {
+      // /api/assignment-runs ejecuta el solver sobre los datos reales del
+      // backend (BD si está configurada) y persiste la corrida.
+      const response = await fetch("/api/assignment-runs", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(demoPayload),
       });
       const data = await response.json();
 
@@ -88,7 +110,8 @@ export function AssignmentDashboard() {
         throw new Error(data.error ?? "No se pudo ejecutar la asignacion.");
       }
 
-      setResult(data as SolveResponse);
+      setResult(data.response as SolveResponse);
+      setRunMeta({ persisted: Boolean(data.persisted), runId: data.runId });
     } catch (runError) {
       setError(
         runError instanceof Error
@@ -111,10 +134,12 @@ export function AssignmentDashboard() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "asignacion-demo.json";
+    link.download = "asignacion.json";
     link.click();
     URL.revokeObjectURL(url);
   }
+
+  const isLive = dataSource === "database";
 
   return (
     <main className="min-h-screen px-4 py-5 sm:px-6 lg:px-8">
@@ -123,8 +148,18 @@ export function AssignmentDashboard() {
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Building2 className="h-4 w-4 text-primary" />
-              <span>Institucion demo</span>
-              <Badge variant="outline">V1 base</Badge>
+              <span>{isLive ? "Datos en vivo" : "Institucion demo"}</span>
+              <Badge variant={isLive ? "default" : "outline"}>
+                {isLive ? (
+                  <span className="flex items-center gap-1">
+                    <Database className="h-3 w-3" /> Base de datos
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1">
+                    <FlaskConical className="h-3 w-3" /> Demo
+                  </span>
+                )}
+              </Badge>
             </div>
             <div>
               <h1 className="text-2xl font-semibold tracking-normal sm:text-3xl">
@@ -138,7 +173,8 @@ export function AssignmentDashboard() {
                 <Link href="/assignment-runs" className="text-muted-foreground hover:text-foreground transition-colors">Corridas de Asignación</Link>
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                Periodo 2026-1 · {demoPayload.schedules.length} bloques por evaluar
+                {payload.schedules.length} bloques por evaluar
+                {!isLive && " · sin base de datos configurada (modo demostración)"}
               </p>
             </div>
           </div>
@@ -171,8 +207,17 @@ export function AssignmentDashboard() {
           </div>
         </header>
 
+        {runMeta && (
+          <div className="rounded-lg border border-primary/40 bg-primary/10 p-3 text-sm text-foreground">
+            {runMeta.persisted
+              ? `Corrida guardada en la base de datos${runMeta.runId ? ` (id: ${runMeta.runId})` : ""}.`
+              : "Corrida ejecutada en modo demostración (no se guardó en base de datos)."}
+          </div>
+        )}
+
         {mode === "basic" && (
           <BasicMode
+            payload={payload}
             result={result}
             error={error}
             onExport={exportResult}
@@ -181,10 +226,10 @@ export function AssignmentDashboard() {
           />
         )}
 
-        {mode === "config" && <ConfigMode />}
+        {mode === "config" && <ConfigMode payload={payload} />}
 
         {mode === "technical" && (
-          <TechnicalMode result={result} error={error} isRunning={isRunning} />
+          <TechnicalMode payload={payload} result={result} error={error} isRunning={isRunning} />
         )}
       </div>
     </main>
@@ -192,17 +237,19 @@ export function AssignmentDashboard() {
 }
 
 function BasicMode({
+  payload,
   result,
   error,
   onExport,
   groupById,
   roomById,
 }: {
+  payload: SolvePayload;
   result: SolveResponse | null;
   error: string | null;
   onExport: () => void;
-  groupById: Map<string, (typeof demoPayload.groups)[number]>;
-  roomById: Map<string, (typeof demoPayload.rooms)[number]>;
+  groupById: Map<string, Group>;
+  roomById: Map<string, Room>;
 }) {
   return (
     <>
@@ -210,17 +257,17 @@ function BasicMode({
         <MetricCard
           icon={Users}
           label="Grupos"
-          value={demoPayload.groups.length.toString()}
+          value={payload.groups.length.toString()}
         />
         <MetricCard
           icon={Building2}
           label="Aulas"
-          value={demoPayload.rooms.length.toString()}
+          value={payload.rooms.length.toString()}
         />
         <MetricCard
           icon={BookOpen}
           label="Bloques"
-          value={demoPayload.schedules.length.toString()}
+          value={payload.schedules.length.toString()}
         />
         <MetricCard
           icon={AlertTriangle}
@@ -237,8 +284,8 @@ function BasicMode({
       )}
 
       <section className="grid gap-5 xl:grid-cols-[1fr_1fr]">
-        <GroupsTable />
-        <RoomsTable />
+        <GroupsTable payload={payload} />
+        <RoomsTable payload={payload} />
       </section>
 
       <section className="grid gap-5 xl:grid-cols-[1.2fr_0.8fr]">
@@ -255,7 +302,7 @@ function BasicMode({
   );
 }
 
-function ConfigMode() {
+function ConfigMode({ payload }: { payload: SolvePayload }) {
   const activeRules = [
     "Capacidad suficiente",
     "Sin traslape de aula",
@@ -265,6 +312,9 @@ function ConfigMode() {
     "Bloqueos y reservas",
   ];
 
+  const buildingDistances =
+    payload.building_distances ?? payload.constraints?.building_distances ?? [];
+
   return (
     <section className="grid gap-5 lg:grid-cols-[0.85fr_1.15fr]">
       <Card>
@@ -273,7 +323,7 @@ function ConfigMode() {
             <Settings2 className="h-4 w-4 text-primary" />
             Reglas activas
           </CardTitle>
-          <CardDescription>Perfil base del periodo 2026-1</CardDescription>
+          <CardDescription>Perfil base del periodo actual</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           {activeRules.map((rule) => (
@@ -287,31 +337,39 @@ function ConfigMode() {
       <Card>
         <CardHeader>
           <CardTitle>Distancias entre edificios</CardTitle>
-          <CardDescription>Matriz operativa inicial</CardDescription>
+          <CardDescription>Matriz operativa</CardDescription>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Origen</TableHead>
-                <TableHead>Destino</TableHead>
-                <TableHead className="text-right">Metros</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(demoPayload.constraints?.building_distances ?? []).map((distance) => (
-                <TableRow
-                  key={`${distance.from_building_id}-${distance.to_building_id}`}
-                >
-                  <TableCell>{distance.from_building_id}</TableCell>
-                  <TableCell>{distance.to_building_id}</TableCell>
-                  <TableCell className="text-right font-mono">
-                    {distance.distance_meters}
-                  </TableCell>
+          {buildingDistances.length === 0 ? (
+            <EmptyState
+              icon={Building2}
+              title="Sin distancias"
+              text="Aún no hay una matriz de distancias entre edificios configurada."
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Origen</TableHead>
+                  <TableHead>Destino</TableHead>
+                  <TableHead className="text-right">Metros</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {buildingDistances.map((distance) => (
+                  <TableRow
+                    key={`${distance.from_building_id}-${distance.to_building_id}`}
+                  >
+                    <TableCell>{distance.from_building_id}</TableCell>
+                    <TableCell>{distance.to_building_id}</TableCell>
+                    <TableCell className="text-right font-mono">
+                      {distance.distance_meters}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
     </section>
@@ -319,17 +377,19 @@ function ConfigMode() {
 }
 
 function TechnicalMode({
+  payload,
   result,
   error,
   isRunning,
 }: {
+  payload: SolvePayload;
   result: SolveResponse | null;
   error: string | null;
   isRunning: boolean;
 }) {
   return (
     <section className="grid gap-5 lg:grid-cols-2">
-      <JsonPanel title="Payload" data={demoPayload} />
+      <JsonPanel title="Payload" data={payload} />
       <JsonPanel
         title="Respuesta"
         data={
@@ -376,7 +436,7 @@ function MetricCard({
   );
 }
 
-function GroupsTable() {
+function GroupsTable({ payload }: { payload: SolvePayload }) {
   return (
     <Card>
       <CardHeader>
@@ -384,39 +444,47 @@ function GroupsTable() {
         <CardDescription>Demanda academica inicial</CardDescription>
       </CardHeader>
       <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Grupo</TableHead>
-              <TableHead>Tipo</TableHead>
-              <TableHead className="text-right">Alumnos</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {demoPayload.groups.map((group) => (
-              <TableRow key={group.id}>
-                <TableCell>
-                  <div className="font-medium">{group.name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {group.program_id} · Semestre {group.semester}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Badge variant="outline">
-                    {group.required_room_type ?? "normal"}
-                  </Badge>
-                </TableCell>
-                <TableCell className="text-right font-mono">{group.size}</TableCell>
+        {payload.groups.length === 0 ? (
+          <EmptyState
+            icon={Users}
+            title="Sin grupos"
+            text="Importa datos para ver los grupos del periodo."
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Grupo</TableHead>
+                <TableHead>Tipo</TableHead>
+                <TableHead className="text-right">Alumnos</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {payload.groups.map((group) => (
+                <TableRow key={group.id}>
+                  <TableCell>
+                    <div className="font-medium">{group.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {group.program_id} · Semestre {group.semester}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline">
+                      {group.required_room_type ?? "normal"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right font-mono">{group.size}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-function RoomsTable() {
+function RoomsTable({ payload }: { payload: SolvePayload }) {
   return (
     <Card>
       <CardHeader>
@@ -424,35 +492,43 @@ function RoomsTable() {
         <CardDescription>Inventario operativo</CardDescription>
       </CardHeader>
       <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Aula</TableHead>
-              <TableHead>Tipo</TableHead>
-              <TableHead>Edificio</TableHead>
-              <TableHead className="text-right">Cap.</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {demoPayload.rooms.map((room) => (
-              <TableRow key={room.id}>
-                <TableCell>
-                  <div className="font-medium">{room.name}</div>
-                  <div className="text-xs text-muted-foreground">
-                    Piso {room.floor}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Badge variant="outline">{room.room_type}</Badge>
-                </TableCell>
-                <TableCell>{room.building_id}</TableCell>
-                <TableCell className="text-right font-mono">
-                  {room.capacity}
-                </TableCell>
+        {payload.rooms.length === 0 ? (
+          <EmptyState
+            icon={Building2}
+            title="Sin aulas"
+            text="Importa datos para ver el inventario de aulas."
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Aula</TableHead>
+                <TableHead>Tipo</TableHead>
+                <TableHead>Edificio</TableHead>
+                <TableHead className="text-right">Cap.</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {payload.rooms.map((room) => (
+                <TableRow key={room.id}>
+                  <TableCell>
+                    <div className="font-medium">{room.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      Piso {room.floor}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{room.room_type}</Badge>
+                  </TableCell>
+                  <TableCell>{room.building_id}</TableCell>
+                  <TableCell className="text-right font-mono">
+                    {room.capacity}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
       </CardContent>
     </Card>
   );
@@ -466,8 +542,8 @@ function AssignmentsTable({
   canExport,
 }: {
   assignments: Assignment[];
-  groupById: Map<string, (typeof demoPayload.groups)[number]>;
-  roomById: Map<string, (typeof demoPayload.rooms)[number]>;
+  groupById: Map<string, Group>;
+  roomById: Map<string, Room>;
   onExport: () => void;
   canExport: boolean;
 }) {

@@ -402,8 +402,15 @@ export function buildImportPayload({
 
 export function parseTimeRange(value: string) {
   const cleaned = normalizeCell(value)
+    // Normalize dot-based times: "7.00" → "7:00"
+    .replace(/(\d{1,2})\.(\d{2})/g, "$1:$2")
     .replace(/\s+/g, " ")
-    .replace(/\s*(a|A|-|–|—)\s*/u, " A ");
+    // Normalize separators between the two times (slash, a/A, dashes)
+    .replace(/\s*(\/|a|-|–|—)\s*/iu, " A ")
+    // Normalize compact 4-digit times now that separator is expanded: "0700" → "07:00"
+    .replace(/\b([01]\d|2[0-3])([0-5]\d)\b/g, "$1:$2")
+    // Handle space-only between two times: "7:00 13:00" → "7:00 A 13:00"
+    .replace(/^(\d{1,2}:\d{2})\s+(\d{1,2}:\d{2})$/, "$1 A $2");
   const match = cleaned.match(/^(\d{1,2})(?::(\d{2}))?\s*A\s*(\d{1,2})(?::(\d{2}))?$/i);
 
   if (!match) {

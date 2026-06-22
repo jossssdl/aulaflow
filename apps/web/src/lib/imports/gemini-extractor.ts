@@ -41,11 +41,12 @@ Reglas:
 - Una tabla separada de "Aula / Capacidad maxima / Observacion" es catalogo de aulas disponibles, no asignacion actual de grupos.
 - Las reservas especiales como "Aula 5 C / Maestria" aplican al aula indicada, no al grupo que este en la misma fila.
 - Conserva el texto original de horarios en raw_value cuando sea posible.
-- Convierte horarios como "7:00 A 13:00" a start_time "07:00" y end_time "13:00".
+- Horarios: convierte "7:00 A 13:00", "7.00 a 13.00", "0700 A 1300" o "7:00/13:00" todos a start_time "07:00" y end_time "13:00". Horas sin minutos como "7 a 13" tambien son validas. Usa siempre formato HH:MM de 24 horas con ceros a la izquierda.
 - Normaliza dias a monday, tuesday, wednesday, thursday, friday.
 - Detecta maestro, profesor o docente asignado si aparece en el documento. Si no existe, usa null.
 - Detecta observaciones como ingles, maestria, camara Gesell, computo, laboratorio o aulas especiales.
-- Detecta edificio desde aulas como "1 C", "Aula 10 B" o "Camara Gesell C".
+- Edificio: si el nombre del aula termina en una letra A, B o C (con o sin espacio antes), esa letra es el edificio. Ejemplos: "1 C"→C, "1C"→C, "10B"→B, "Aula 10 B"→B, "Camara Gesell C"→C. Si no hay letra de edificio usa null.
+- Grupos: el nombre sigue el patron "PROGRAMA SEMESTRE TURNO" como "LAM 2 M" (M=manana, V=vespertino, D=dominical). El campo shift debe ser el codigo de una letra: M, V o D.
 - Si hay duda, agrega issues en la fila.
 - Gemini solo extrae y normaliza datos; no decidas reasignaciones de aula.
 - Devuelve unicamente JSON valido con el schema indicado.
@@ -341,12 +342,10 @@ export async function buildDocumentParts(fileName: string, mimeType: string, dat
   }
 
   if (mimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
-    const { readSheet } = await import("read-excel-file/node");
-    const sheet = await readSheet(data);
-    const context = spreadsheetMatrixToImportContext(sheet);
+    const { matrix, context } = await readBestXlsxMatrix(data);
     return [
       { text: GEMINI_IMPORT_SYSTEM_PROMPT },
-      { text: spreadsheetContextToPromptText(fileName, context, sheet) },
+      { text: spreadsheetContextToPromptText(fileName, context, matrix) },
     ];
   }
 
@@ -373,11 +372,36 @@ export async function extractSpreadsheetImportContext(
   }
 
   if (normalizedMimeType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
-    const { readSheet } = await import("read-excel-file/node");
-    return spreadsheetMatrixToImportContext(await readSheet(data));
+    const { context } = await readBestXlsxMatrix(data);
+    return context;
   }
 
   return null;
+}
+
+async function readBestXlsxMatrix(data: Buffer): Promise<{ matrix: unknown[][]; context: SpreadsheetImportContext }> {
+  const { readSheet } = await import("read-excel-file/node");
+  let bestMatrix: unknown[][] = [];
+  let bestContext: SpreadsheetImportContext = spreadsheetMatrixToImportContext([]);
+  let bestScore = -1;
+
+  for (let sheetNum = 1; sheetNum <= 5; sheetNum++) {
+    let matrix: unknown[][];
+    try {
+      matrix = await readSheet(data, sheetNum) as unknown[][];
+    } catch {
+      break;
+    }
+    const context = spreadsheetMatrixToImportContext(matrix);
+    const score = context.editableRows.length * 3 + context.catalogRooms.length;
+    if (score > bestScore) {
+      bestScore = score;
+      bestMatrix = matrix;
+      bestContext = context;
+    }
+  }
+
+  return { matrix: bestMatrix, context: bestContext };
 }
 
 export function spreadsheetMatrixToImportContext(matrix: unknown[][]): SpreadsheetImportContext {
@@ -411,7 +435,7 @@ export function spreadsheetMatrixToImportContext(matrix: unknown[][]): Spreadshe
 type SpreadsheetGroupHeader = {
   rowIndex: number;
   groupIndex: number;
-  totalIndex: number;
+  totalIndex?: number;
   teacherIndex?: number;
   dayIndices: Partial<Record<(typeof DAY_KEYS)[number], number>>;
   roomIndex?: number;
@@ -470,7 +494,7 @@ function findGroupHeader(rows: string[][]): SpreadsheetGroupHeader | null {
       }),
     ) as SpreadsheetGroupHeader["dayIndices"];
 
-    if (groupIndex < 0 || totalIndex < 0 || Object.keys(dayIndices).length < 2) {
+    if (groupIndex < 0 || Object.keys(dayIndices).length < 2) {
       continue;
     }
 
@@ -483,7 +507,7 @@ function findGroupHeader(rows: string[][]): SpreadsheetGroupHeader | null {
     return {
       rowIndex,
       groupIndex,
-      totalIndex,
+      totalIndex: totalIndex >= 0 ? totalIndex : undefined,
       teacherIndex: teacherIndex >= 0 ? teacherIndex : undefined,
       dayIndices,
       roomIndex: groupTableHasRoomAssignment ? roomIndex : undefined,
@@ -530,7 +554,7 @@ function extractGroupRows(rows: string[][], header: SpreadsheetGroupHeader): Imp
       programCode: groupParts.programCode,
       semester: groupParts.semester,
       shift: groupParts.shift,
-      totalStudents: parseIntegerCell(row[header.totalIndex]),
+      totalStudents: header.totalIndex != null ? parseIntegerCell(row[header.totalIndex]) : null,
       roomName,
       building: detectBuildingFromRoomName(roomName),
       roomCapacity: header.capacityIndex != null ? parseIntegerCell(row[header.capacityIndex]) : null,
@@ -924,22 +948,52 @@ function normalizeSpreadsheetKey(value: string) {
 
 function isGroupHeaderCell(value: string) {
   const key = normalizeSpreadsheetKey(value);
-  return key.includes("grupo") || key.includes("semestre") || key.includes("semes tre");
+  return (
+    key.includes("grupo") ||
+    key.includes("semestre") ||
+    key.includes("semes tre") ||
+    key.includes("carrera") ||
+    key.includes("materia") ||
+    key.includes("asignatura")
+  );
 }
 
 function isStudentTotalHeaderCell(value: string) {
   const key = normalizeSpreadsheetKey(value);
-  return (key.includes("total") && key.includes("alumno")) || key === "alumnos";
+  return (
+    (key.includes("total") && (key.includes("alumno") || key.includes("estudiante"))) ||
+    (key.includes("no") && key.includes("alumno")) ||
+    key === "alumnos" ||
+    key === "estudiantes" ||
+    key === "no alumnos" ||
+    key === "numero alumnos" ||
+    key === "inscritos"
+  );
 }
 
 function isTeacherHeaderCell(value: string) {
   const key = normalizeSpreadsheetKey(value);
-  return key === "maestro" || key === "profesor" || key === "docente" || key === "teacher";
+  return (
+    key.includes("maestro") ||
+    key.includes("profesor") ||
+    key.includes("docente") ||
+    key === "teacher" ||
+    key === "facilitador" ||
+    key === "instructor"
+  );
 }
 
 function isRoomHeaderCell(value: string) {
   const key = normalizeSpreadsheetKey(value);
-  return key === "aula" || key === "salon" || key === "salon aula";
+  return (
+    key === "aula" ||
+    key === "salon" ||
+    key === "salon aula" ||
+    key === "aula asignada" ||
+    key === "salon asignado" ||
+    key === "room" ||
+    key.startsWith("aula ")
+  );
 }
 
 function isCapacityHeaderCell(value: string) {
@@ -995,29 +1049,49 @@ function parseRoomNameFromFreeText(value: string) {
 function normalizeSpecialRoomTypeLabel(value: string | null | undefined) {
   const key = normalizeSpreadsheetKey(value ?? "");
   if (!key) return null;
-  if (key.includes("ingles")) return "ingles";
-  if (key.includes("maestria")) return "maestria";
+  if (key.includes("ingles") || key.includes("idioma") || key.includes("bilingue")) return "ingles";
+  if (key.includes("maestria") || key.includes("posgrado") || key.includes("postgrado")) return "maestria";
   if (key.includes("gesell")) return "camara_gesell";
-  if (key.includes("computo") || key.includes("laboratorio")) return "computo";
-  if (key.includes("auditorio")) return "auditorio";
+  if (
+    key.includes("computo") ||
+    key.includes("laboratorio") ||
+    key.includes("informatica") ||
+    key === "lab" ||
+    key.startsWith("lab ")
+  ) return "computo";
+  if (key.includes("auditorio") || key.includes("sala magna")) return "auditorio";
   return null;
 }
 
 function detectBuildingFromRoomName(roomName: string) {
   const normalized = normalizeDetectedRoomName(roomName).toUpperCase();
-  const match = normalized.match(/\b([ABC])\b/u);
-  return match?.[1] ?? null;
+  // Standard: "1 C", "Aula 10 B" — letter surrounded by word boundaries
+  const boundaryMatch = normalized.match(/\b([ABC])\b/u);
+  if (boundaryMatch) return boundaryMatch[1];
+  // Compact: "1C", "10B" — letter directly after a digit
+  const compactMatch = normalized.match(/\d([ABC])(?:\b|$)/u);
+  return compactMatch?.[1] ?? null;
 }
 
 function looksLikeRoomName(value: string) {
   const key = normalizeSpreadsheetKey(value);
-  if (!key || key.includes("capacidad") || key.includes("observacion")) {
+  if (!key || key.includes("capacidad") || key.includes("observacion") || key.includes("total")) {
     return false;
   }
+  // Exclude group-name patterns: "LAM 2 M", "DER 7 V"
   if (/^[a-z]{2,}\s+\d{1,2}\s+[mvd]$/i.test(key)) {
     return false;
   }
-  return /\b\d{1,3}\s*[abc]\b/i.test(key) || key.includes("camara") || key.includes("auditorio");
+  return (
+    /\b\d{1,3}\s*[abc]\b/i.test(key) ||
+    key.includes("camara") ||
+    key.includes("auditorio") ||
+    key.includes("laboratorio") ||
+    key.includes("computo") ||
+    /\baula\s+\d/i.test(key) ||
+    /\blab\s+\d/i.test(key) ||
+    /\bsala\s+[a-z0-9]/i.test(key)
+  );
 }
 
 function isLikelyHeader(value: string) {
@@ -1067,9 +1141,11 @@ function extractGeminiError(value: unknown) {
 
 function normalizeTime(value: string | null) {
   if (!value) return null;
+  // parseTimeRange handles dots, 4-digit codes, slashes, etc.
   const parsed = parseTimeRange(`${value} A 23:59`);
   if (parsed) return parsed.startTime;
-  const match = value.match(/^(\d{1,2})(?::(\d{2}))?$/);
+  // Fallback: simple patterns "7", "7:00", "7.00", "0700"
+  const match = value.match(/^(\d{1,2})[:.h]?(\d{2})?$/);
   if (!match) return null;
   const hours = Number(match[1]);
   const minutes = Number(match[2] ?? "00");

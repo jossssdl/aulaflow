@@ -1,11 +1,13 @@
 import type {
   Assignment,
   AssignmentRule,
+  BuildingDistance,
   CurrentAssignment,
   Explanation,
   Group,
   Room,
   RoomBlock,
+  RoomReservation,
   ScheduleBlock,
   SolvePayload,
   SolveResponse,
@@ -168,6 +170,8 @@ async function buildPayloadFromDatabase(): Promise<SolvePayload> {
     rulesResult,
     teacherConstraintsResult,
     roomBlocksResult,
+    roomReservationsResult,
+    buildingDistancesResult,
   ] = await Promise.all([
     pool.query<Group>(
       `
@@ -301,6 +305,35 @@ async function buildPayloadFromDatabase(): Promise<SolvePayload> {
       `,
       [institutionId, academicPeriodId],
     ),
+    pool.query<RoomReservation>(
+      `
+        select
+          room_id::text,
+          academic_period_id::text,
+          day_of_week as day,
+          to_char(start_time, 'HH24:MI') as start_time,
+          to_char(end_time, 'HH24:MI') as end_time,
+          reserved_for_room_types,
+          array(select unnest(reserved_for_program_ids)::text) as reserved_for_program_ids,
+          note
+        from public.room_reservations
+        where institution_id = $1
+          and is_active = true
+          and (academic_period_id is null or academic_period_id = $2)
+      `,
+      [institutionId, academicPeriodId],
+    ),
+    pool.query<BuildingDistance>(
+      `
+        select
+          from_building_id::text,
+          to_building_id::text,
+          distance_meters
+        from public.building_distances
+        where institution_id = $1
+      `,
+      [institutionId],
+    ),
   ]);
 
   return {
@@ -313,6 +346,8 @@ async function buildPayloadFromDatabase(): Promise<SolvePayload> {
     rules: rulesResult.rows,
     teacher_constraints: teacherConstraintsResult.rows,
     room_blocks: roomBlocksResult.rows,
+    room_reservations: roomReservationsResult.rows,
+    building_distances: buildingDistancesResult.rows,
     constraints: {
       capacity_waste_warning_ratio: 0.45,
       large_room_waste_ratio: 0.72,
