@@ -95,6 +95,25 @@ export async function POST(request: Request) {
             "Aula importada via panel de administracion",
           ],
         );
+
+        // Persistir las características operativas del aula (audio, computo, etc.)
+        for (const featureKey of room.features ?? []) {
+          if (!featureKey) {
+            continue;
+          }
+
+          await client.query(
+            `
+            INSERT INTO public.room_features (
+              institution_id, room_id, feature_key, feature_label
+            )
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (institution_id, room_id, feature_key) DO UPDATE SET
+              feature_label = EXCLUDED.feature_label
+            `,
+            [institutionId, roomId, featureKey, featureKey],
+          );
+        }
       }
 
       for (const group of payload.groups) {

@@ -274,6 +274,41 @@ values
   )
 on conflict (id) do nothing;
 
+insert into public.building_distances (id, institution_id, from_building_id, to_building_id, distance_meters)
+values
+  ('33000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-00000000000a', '20000000-0000-0000-0000-00000000000b', 180),
+  ('33000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-00000000000a', '20000000-0000-0000-0000-00000000000c', 420),
+  ('33000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-00000000000b', '20000000-0000-0000-0000-00000000000c', 300)
+on conflict (id) do nothing;
+
+insert into public.room_reservations (
+  id,
+  institution_id,
+  room_id,
+  academic_period_id,
+  day_of_week,
+  start_time,
+  end_time,
+  reserved_for_room_types,
+  reserved_for_program_ids,
+  note,
+  is_active
+)
+values (
+  '34000000-0000-0000-0000-000000000001',
+  '00000000-0000-0000-0000-000000000001',
+  '30000000-0000-0000-0000-000000000401',
+  '21000000-0000-0000-0000-000000000001',
+  'tuesday',
+  '09:00',
+  '13:00',
+  array['camara_gesell']::text[],
+  array['40000000-0000-0000-0000-000000000004']::uuid[],
+  'Uso reservado para practica supervisada de Psicologia',
+  true
+)
+on conflict (id) do nothing;
+
 insert into public.teachers (id, institution_id, display_name, code, email, home_building_id)
 values
   (

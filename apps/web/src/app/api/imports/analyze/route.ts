@@ -12,6 +12,7 @@ import {
 } from "@/lib/imports/gemini-extractor";
 import { saveImportDraft } from "@/lib/imports/import-draft-store";
 import type { ImportSession } from "@/lib/imports/import-types";
+import { getRegisteredRoomNames } from "@/lib/server/catalog";
 import { getServerEnv } from "@/lib/server/env";
 
 export const dynamic = "force-dynamic";
@@ -46,17 +47,20 @@ export async function POST(request: Request) {
     const buffer = Buffer.from(await file.arrayBuffer());
     const model = normalizeGeminiModelName(getServerEnv("GEMINI_MODEL"));
     const spreadsheetContext = await extractSpreadsheetImportContext(file.name, file.type, buffer);
-    const extraction = await analyzeClassroomImportWithGemini({
-      fileName: file.name,
-      mimeType: file.type,
-      data: buffer,
-      apiKey,
-      model,
-    });
+    const [extraction, registeredRoomNames] = await Promise.all([
+      analyzeClassroomImportWithGemini({
+        fileName: file.name,
+        mimeType: file.type,
+        data: buffer,
+        apiKey,
+        model,
+      }),
+      getRegisteredRoomNames(),
+    ]);
     const parseResult = geminiExtractionToImportParseResult({
       extraction,
       spreadsheetContext,
-      registeredRoomNames: ["Aula 1 C", "Aula 3 C", "Aula 10 B"],
+      registeredRoomNames,
     });
     const summary = summarizeGeminiImport(extraction, parseResult);
     const importId = randomUUID();
